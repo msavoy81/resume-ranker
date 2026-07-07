@@ -43,7 +43,7 @@ def _load_api_key() -> str:
 from scoring import (
     find_resume_file,
     process_candidate,
-    sort_key,
+    make_sort_key,
     extract_resume_text,  # re-exported so importers don't need to know about scoring.py
     _print_lock,
 )
@@ -75,6 +75,7 @@ COLUMN_WIDTHS = {
     "Degree Pass":            12,
     "Local":                  10,
     "Job Hopper":             12,
+    "Sports Exp":             40,
     "JD Fit Composite":       14,
     "Layer 1 (Foundation)":   20,
     "Layer 2 (Differentiator)":        16,
@@ -93,7 +94,7 @@ FIT_SCORE_COLS = {
 PREFERRED_COLUMNS = [
     "Rank", "Candidate Name", "Email", "Applied At", "Stage",
     "Greenhouse Location", "Stability Tier", "Tenure Pass", "Degree Pass",
-    "Local", "Job Hopper", "JD Fit Composite",
+    "Local", "Job Hopper", "Sports Exp", "JD Fit Composite",
     "Layer 1 (Foundation)", "Layer 2 (Differentiator)",
     "Keywords Detected", "Summary", "Resume Found", "Resume Link",
 ]
@@ -207,6 +208,14 @@ def main() -> None:
         "--workers", type=int, default=DEFAULT_WORKERS,
         help=f"Parallel Claude workers (default: {DEFAULT_WORKERS})",
     )
+    parser.add_argument(
+        "--location-signal", action=argparse.BooleanOptionalAction, default=True,
+        help="Rank NY-area candidates higher (default: on)",
+    )
+    parser.add_argument(
+        "--sports-signal", action=argparse.BooleanOptionalAction, default=False,
+        help="Rank sports-experience candidates higher (default: off)",
+    )
     args = parser.parse_args()
 
     csv_path    = Path(args.csv)
@@ -287,13 +296,14 @@ def main() -> None:
                     print(f"[ERROR] {name}: {exc}", flush=True)
                 results[slot] = {
                     "_stability_tier": None, "_fit_composite": None, "_local": False,
+                    "_sports_tier": "none",
                     "Candidate Name": name, "Stability Tier": "", "Tenure Pass": "",
-                    "Degree Pass": "", "Local": "No", "Job Hopper": "",
+                    "Degree Pass": "", "Local": "No", "Job Hopper": "", "Sports Exp": "",
                     "JD Fit Composite": None, "Resume Found": "No", "Resume Link": "",
                     "Summary": str(exc),
                 }
 
-    results.sort(key=sort_key)  # type: ignore[arg-type]
+    results.sort(key=make_sort_key(args.location_signal, args.sports_signal))  # type: ignore[arg-type]
 
     out_df = pd.DataFrame(results)
     out_df.insert(0, "Rank", range(1, len(out_df) + 1))

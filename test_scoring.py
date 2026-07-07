@@ -16,6 +16,10 @@ from scoring import (
     find_resume_file,
     detect_keywords,
     compute_fit_composite,
+    make_sort_key,
+    LOCALITY_THRESHOLD,
+    SPORTS_NBA_BONUS,
+    SPORTS_OTHER_PRO_BONUS,
 )
 
 PASS = "✓"
@@ -122,6 +126,74 @@ check("L2 only (no bonus): 10*0.6 = 6.0",
 check("both >= 5 receives bonus above base",
       compute_fit_composite(7, 7) > round(7 * 0.4 + 7 * 0.6, 1),
       f"got {compute_fit_composite(7, 7)}, base would be 7.0")
+
+
+# ---------------------------------------------------------------------------
+# make_sort_key
+# ---------------------------------------------------------------------------
+print("\nmake_sort_key")
+
+def _row(tier=1, fit=5.0, local=True, sports="none"):
+    return {
+        "_stability_tier": tier,
+        "_fit_composite":  fit,
+        "_local":          local,
+        "_sports_tier":    sports,
+    }
+
+def _rank(rows, location_signal=True, sports_signal=False):
+    """Return candidate labels sorted by make_sort_key, best first."""
+    return [label for label, _ in sorted(rows, key=lambda r: make_sort_key(location_signal, sports_signal)(r[1]))]
+
+# --- location toggle: preserves existing tier/locality behavior ---
+local_vs_nonlocal = [
+    ("nonlocal", _row(fit=5.0, local=False)),
+    ("local",    _row(fit=5.0, local=True)),
+]
+check("location ON: equal fit, local outranks non-local",
+      _rank(local_vs_nonlocal, location_signal=True) == ["local", "nonlocal"])
+check("location OFF: equal fit, order unaffected by locality",
+      _rank(local_vs_nonlocal, location_signal=False) == ["nonlocal", "local"],
+      "input order should be preserved (stable sort) when locality has no effect")
+
+# --- sports toggle: off means no effect regardless of tier ---
+nba_vs_stronger_fit = [
+    ("strong_fit_no_sports", _row(fit=8.0, sports="none")),
+    ("modest_fit_nba",       _row(fit=5.0, sports="nba")),
+]
+check("sports OFF: higher fit wins regardless of sports tier",
+      _rank(nba_vs_stronger_fit, sports_signal=False) == ["strong_fit_no_sports", "modest_fit_nba"])
+check("sports ON: NBA + modest fit outranks strong fit with no sports experience",
+      _rank(nba_vs_stronger_fit, sports_signal=True) == ["modest_fit_nba", "strong_fit_no_sports"],
+      f"NBA bonus is {SPORTS_NBA_BONUS}, should push 5.0+{SPORTS_NBA_BONUS}=10.0 above 8.0")
+
+# --- NBA > other_pro > none ordering at equal base fit ---
+tier_ordering = [
+    ("none",       _row(fit=5.0, sports="none")),
+    ("other_pro",  _row(fit=5.0, sports="other_pro")),
+    ("nba",        _row(fit=5.0, sports="nba")),
+]
+check("sports ON: NBA > other_pro > none at equal fit",
+      _rank(tier_ordering, sports_signal=True) == ["nba", "other_pro", "none"])
+check("sports OFF: equal fit ties, sports tier has no effect",
+      _rank(tier_ordering, sports_signal=False) == ["none", "other_pro", "nba"],
+      "input order should be preserved (stable sort) when sports has no effect")
+
+# --- bonuses never cross the tier boundary (hard requirement is untouched) ---
+cross_tier = [
+    ("tier1_no_sports", _row(tier=1, fit=0.0, sports="none")),
+    ("tier2_nba",       _row(tier=2, fit=10.0, sports="nba")),
+]
+check("tier remains a hard boundary — sports bonus cannot lift a lower tier above a higher one",
+      _rank(cross_tier, sports_signal=True) == ["tier1_no_sports", "tier2_nba"])
+
+# --- location and sports deductions/bonuses stack ---
+stacked = _row(tier=1, fit=5.0, local=False, sports="nba")
+key_fn = make_sort_key(location_signal=True, sports_signal=True)
+expected_adjusted = 5.0 + SPORTS_NBA_BONUS - LOCALITY_THRESHOLD
+check("location penalty and sports bonus stack",
+      key_fn(stacked) == (1, -expected_adjusted),
+      f"got {key_fn(stacked)}, expected (1, {-expected_adjusted})")
 
 
 # ---------------------------------------------------------------------------

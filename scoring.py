@@ -6,7 +6,7 @@ All scoring logic lives here. This file is the source of truth for:
   • resume text extraction
   • candidate ↔ resume file matching
   • supplementary keyword detection (display only, not used in composite score)
-  • stability tier + job hopper flag + semantic Layer 1/2 fit (Claude API)
+  • stability tier + job hopper + sports experience tier + semantic Layer 1/2 fit (Claude API)
   • per-candidate result assembly
 
 DO NOT modify this file for UI or web-route changes.
@@ -36,6 +36,12 @@ MAX_RETRIES         = 3
 RETRY_BASE_DELAY    = 2.0                 # seconds; doubles on each retry
 ERROR_KEY           = "_error"            # sentinel key for failed Claude responses
 LOCALITY_THRESHOLD  = 2.0                 # fit-composite gap needed for non-local to outrank local within same tier
+
+# Sports experience bonuses — added to the fit composite in the sort ONLY when
+# the recruiter's sports toggle is ON. Isolated + clearly named for easy per-role
+# retuning. NBA is deliberately far larger so NBA + strong fit dominates a tier.
+SPORTS_NBA_BONUS       = 5.0
+SPORTS_OTHER_PRO_BONUS = 3.0
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +253,23 @@ Report only those that appear with supporting evidence in the resume
 (actual job bullets or project descriptions, not a skills-list mention).
 Return an empty array if none qualify.
 
+━━━ SIGNAL 7: Sports Experience ━━━
+Assess whether the candidate has sports-industry experience in ANY form:
+personal project, school project, real work experience (including
+internships), a client/contract, or a project shared via a GitHub link.
+
+Assign the single strongest tier that applies:
+  "nba"       — experience specifically related to the NBA or any NBA team
+  "other_pro" — experience related to any OTHER professional sport
+                (NFL, MLB, NHL, MLS, WNBA, NCAA, etc.), but not the NBA
+  "none"      — no qualifying sports experience
+
+GitHub links: this tool reads ONLY the resume text — it does NOT fetch or
+read external URLs. If the resume mentions a GitHub link, treat the presence
+of the link and the resume's own description of it as a supporting signal.
+Do NOT invent or assume repository contents you cannot see; base the tier
+strictly on what the resume text actually states.
+
 ━━━ RANKING WEIGHTS ━━━
 Within each tier, candidates rank by composite score in this priority order:
   1. Tier assignment (1 is highest, 4 is lowest — hard boundaries)
@@ -270,6 +293,8 @@ Return this JSON structure exactly:
   "layer2_score": 0-10,
   "fit_composite": 0-10,
   "job_hopper": true | false,
+  "sports_experience_tier": "nba" | "other_pro" | "none",
+  "sports_rationale": "one brief sentence citing the specific evidence, or noting none found",
   "keywords_matched": ["skill or tool from JD found with evidence in resume"],
   "summary": "2-3 sentence plain English explanation of why this candidate ranked where they did"
 }}"""
@@ -410,6 +435,28 @@ def compute_fit_composite(layer1: float, layer2: float) -> float:
 
 
 # ---------------------------------------------------------------------------
+# Sports experience helpers
+# ---------------------------------------------------------------------------
+
+_SPORTS_LABELS = {"nba": "NBA", "other_pro": "Other Pro", "none": ""}
+
+
+def _normalize_sports_tier(raw) -> str:
+    """Coerce Claude's reported sports tier to one of nba | other_pro | none."""
+    tier = str(raw or "none").lower()
+    return tier if tier in ("nba", "other_pro", "none") else "none"
+
+
+def _sports_display(tier: str, rationale: str) -> str:
+    """Value for the 'Sports Exp' column: '<Label> — <rationale>', or '' when
+    there is no qualifying sports experience."""
+    label = _SPORTS_LABELS.get(tier, "")
+    if not label:
+        return ""
+    return f"{label} — {rationale}" if rationale else label
+
+
+# ---------------------------------------------------------------------------
 # Per-candidate processor — runs in thread pool
 # ---------------------------------------------------------------------------
 
@@ -448,6 +495,7 @@ def process_candidate(
             status = (
                 f"✓  tier={result['stability_tier']}  "
                 f"local={'Y' if result.get('local') else 'N'}  "
+                f"sports={_normalize_sports_tier(result.get('sports_experience_tier'))}  "
                 f"L1={l1} L2={l2} fit={fit_composite}{hopper_tag}"
             )
 
@@ -460,11 +508,16 @@ def process_candidate(
     local = result.get("local", False)
     ok    = resume_found and ERROR_KEY not in result
 
+    sports_tier      = _normalize_sports_tier(result.get("sports_experience_tier"))
+    sports_rationale = result.get("sports_rationale", "") if ok else ""
+    sports_display   = _sports_display(sports_tier, sports_rationale)
+
     return {
         # Internal sort keys — not displayed
         "_stability_tier": tier,
         "_fit_composite":  fit_composite,
         "_local":          local,
+        "_sports_tier":    sports_tier,
 
         # Display columns
         "Candidate Name":       result.get("candidate_name") or name,
@@ -473,6 +526,7 @@ def process_candidate(
         "Degree Pass":          ("Yes" if result.get("degree_pass") else "No") if ok else "",
         "Local":                "Yes" if local else "No",
         "Job Hopper":           "⚠ Review" if result.get("job_hopper") else "",
+        "Sports Exp":           sports_display,
         "JD Fit Composite":     fit_composite,
         "Layer 1 (Foundation)": l1 if ok else None,
         "Layer 2 (Differentiator)":      l2 if ok else None,
@@ -485,14 +539,30 @@ def process_candidate(
 
 
 # ---------------------------------------------------------------------------
-# Sort key: tier ASC → locality-adjusted fit composite DESC
+# Sort key factory: tier ASC → adjusted fit composite DESC.
+# Location and sports are optional, recruiter-controlled signals that affect
+# ordering ONLY when their toggle is active — they never filter anyone out, and
+# tier stays the primary (hard) boundary, so bonuses only reorder within a tier.
+#   • location_signal ON → non-local candidates take a LOCALITY_THRESHOLD hit
+#   • sports_signal   ON → NBA / other-pro tiers receive a fit bonus (stacks)
 # ---------------------------------------------------------------------------
 
-def sort_key(row: dict) -> tuple:
-    tier     = row.get("_stability_tier") or 99
-    fit      = row.get("_fit_composite") or 0
-    adjusted = fit if row.get("_local") else fit - LOCALITY_THRESHOLD
-    return (
-        tier,
-        -adjusted,
-    )
+def make_sort_key(location_signal: bool = True, sports_signal: bool = False):
+    def sort_key(row: dict) -> tuple:
+        tier     = row.get("_stability_tier") or 99
+        adjusted = row.get("_fit_composite") or 0
+        if location_signal and not row.get("_local"):
+            adjusted -= LOCALITY_THRESHOLD
+        if sports_signal:
+            sports_tier = row.get("_sports_tier")
+            if sports_tier == "nba":
+                adjusted += SPORTS_NBA_BONUS
+            elif sports_tier == "other_pro":
+                adjusted += SPORTS_OTHER_PRO_BONUS
+        return (tier, -adjusted)
+    return sort_key
+
+
+# Backward-compatible default (location ON, sports OFF) — matches prior behavior
+# and keeps `from scoring import sort_key` working until ranker.py switches over.
+sort_key = make_sort_key()

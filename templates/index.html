@@ -720,6 +720,18 @@
           {% endif %}
         </div>
 
+        <div class="section-label">Ranking Signals</div>
+        <div class="tier-legend" style="flex-direction:column;gap:10px;margin-bottom:24px;">
+          <label class="tier-badge" style="cursor:pointer;">
+            <input type="checkbox" name="location_signal" id="toggle-location" checked />
+            <span>Location — rank NY-area candidates higher (default on)</span>
+          </label>
+          <label class="tier-badge" style="cursor:pointer;">
+            <input type="checkbox" name="sports_signal" id="toggle-sports" />
+            <span>Sports Experience — rank NBA / pro-sports background higher (default off)</span>
+          </label>
+        </div>
+
         <div class="section-label">Stability Tiers</div>
         <div class="tier-legend" style="flex-direction:column;gap:10px;margin-bottom:24px;">
           <div class="tier-badge"><span class="tier-dot t1"></span><span>Tier A — Most recent role ≥ 3 yrs</span></div>
@@ -906,6 +918,13 @@ let _buffer = [];
 let currentJobId = null;
 const stats  = { total: 0, scored: 0, tier1: 0, tier2: 0, tier3: 0, tier4: 0, jobHoppers: 0, noResume: 0 };
 
+// Mirrors scoring.py's LOCALITY_THRESHOLD / SPORTS_NBA_BONUS / SPORTS_OTHER_PRO_BONUS.
+// Keep these in sync with scoring.py or the live feed order will drift from the
+// final downloaded .xlsx order.
+const LOCALITY_THRESHOLD      = 2.0;
+const SPORTS_NBA_BONUS        = 5.0;
+const SPORTS_OTHER_PRO_BONUS  = 3.0;
+
 function showError(msg) {
   errorBanner.textContent = msg; errorBanner.style.display = "block";
   runBtn.disabled = false; runBtn.textContent = "Run Ranker";
@@ -913,10 +932,10 @@ function showError(msg) {
 
 // Parse a ranker.py log line → structured object or null
 function parseLogLine(text) {
-  const ok = text.match(/\[\s*(\d+)\/(\d+)\]\s+(.+?)\s+…\s+✓\s+tier=(\d+)\s+local=([YN])\s+L1=(\d+)\s+L2=(\d+)\s+fit=([\d.]+)(\s+🚩)?/);
+  const ok = text.match(/\[\s*(\d+)\/(\d+)\]\s+(.+?)\s+…\s+✓\s+tier=(\d+)\s+local=([YN])\s+sports=(nba|other_pro|none)\s+L1=(\d+)\s+L2=(\d+)\s+fit=([\d.]+)(\s+🚩)?/);
   if (ok) return { kind: "ok", idx: +ok[1], total: +ok[2], name: ok[3],
-                   tier: +ok[4], local: ok[5] === "Y", fit: parseFloat(ok[8]),
-                   jobHopper: !!ok[9] };
+                   tier: +ok[4], local: ok[5] === "Y", sports: ok[6], fit: parseFloat(ok[9]),
+                   jobHopper: !!ok[10] };
   const nr = text.match(/\[\s*(\d+)\/(\d+)\]\s+(.+?)\s+…\s+⚠/);
   if (nr) return { kind: "no_resume", idx: +nr[1], total: +nr[2], name: nr[3] };
   const er = text.match(/\[\s*(\d+)\/(\d+)\]\s+(.+?)\s+…\s+✗/);
@@ -926,18 +945,34 @@ function parseLogLine(text) {
 
 function fitClass(s) { return s >= 7 ? "fit-high" : s >= 4 ? "fit-mid" : "fit-low"; }
 
-// Sort: scored first (A→B, fit desc, job hoppers last within tier), then no-resume/error
-function rankSort(a, b) {
-  if (a.kind === "ok" && b.kind !== "ok") return -1;
-  if (a.kind !== "ok" && b.kind === "ok") return 1;
-  if (a.kind === "ok" && b.kind === "ok") {
-    const td = (a.tier ?? 99) - (b.tier ?? 99);
-    if (td !== 0) return td;
-    const fd = (b.fit || 0) - (a.fit || 0);
-    if (fd !== 0) return fd;
-    return (a.jobHopper ? 1 : 0) - (b.jobHopper ? 1 : 0);
+// Adjusted fit: applies the same optional, toggle-gated bonuses/penalties as
+// scoring.py's make_sort_key. Never filters — only nudges the tiebreak.
+function adjustedFit(parsed, locationOn, sportsOn) {
+  let adjusted = parsed.fit || 0;
+  if (locationOn && !parsed.local) adjusted -= LOCALITY_THRESHOLD;
+  if (sportsOn) {
+    if (parsed.sports === "nba") adjusted += SPORTS_NBA_BONUS;
+    else if (parsed.sports === "other_pro") adjusted += SPORTS_OTHER_PRO_BONUS;
   }
-  return 0;
+  return adjusted;
+}
+
+// Sort factory: scored first (tier A→B, adjusted-fit desc, job hoppers last
+// within tier), then no-resume/error. locationOn/sportsOn read from the
+// sidebar checkboxes at render time so the live feed matches the server sort.
+function makeRankSort(locationOn, sportsOn) {
+  return function rankSort(a, b) {
+    if (a.kind === "ok" && b.kind !== "ok") return -1;
+    if (a.kind !== "ok" && b.kind === "ok") return 1;
+    if (a.kind === "ok" && b.kind === "ok") {
+      const td = (a.tier ?? 99) - (b.tier ?? 99);
+      if (td !== 0) return td;
+      const fd = adjustedFit(b, locationOn, sportsOn) - adjustedFit(a, locationOn, sportsOn);
+      if (fd !== 0) return fd;
+      return (a.jobHopper ? 1 : 0) - (b.jobHopper ? 1 : 0);
+    }
+    return 0;
+  };
 }
 
 function escAttr(s) { return s.replace(/&/g,"&amp;").replace(/"/g,"&quot;"); }
@@ -994,7 +1029,9 @@ function appendLiveCard(parsed) {
 
 // After all done: sort buffer, wipe feed, re-render with final rank numbers
 function renderSortedFeed() {
-  _buffer.sort(rankSort);
+  const locationOn = document.getElementById("toggle-location").checked;
+  const sportsOn   = document.getElementById("toggle-sports").checked;
+  _buffer.sort(makeRankSort(locationOn, sportsOn));
   feed.innerHTML = "";
   let rank = 1;
   _buffer.forEach(r => {

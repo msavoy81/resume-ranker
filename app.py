@@ -148,7 +148,8 @@ _notifications = [
 
 
 def _run_ranker(job_id: str, csv_path: Path, resumes_dir: Path, jd_path: Path,
-                output_path: Path, api_key: str) -> None:
+                output_path: Path, api_key: str,
+                location_signal: bool, sports_signal: bool) -> None:
     q = _jobs[job_id]["queue"]
     env = os.environ.copy()
     env["ANTHROPIC_API_KEY"] = api_key
@@ -161,6 +162,8 @@ def _run_ranker(job_id: str, csv_path: Path, resumes_dir: Path, jd_path: Path,
         "--jd", str(jd_path),
         "--output", str(output_path),
     ]
+    cmd.append("--location-signal" if location_signal else "--no-location-signal")
+    cmd.append("--sports-signal" if sports_signal else "--no-sports-signal")
 
     try:
         proc = subprocess.Popen(
@@ -203,6 +206,11 @@ def run():
     resume_files = request.files.getlist("resumes")
     jd_file = request.files.get("jd")
     jd_text = request.form.get("jd_text", "").strip()
+
+    # Recruiter signal toggles — presence of the checkbox field means "on".
+    # location defaults ON (box is pre-checked in the UI); sports defaults OFF.
+    location_signal = "location_signal" in request.form
+    sports_signal   = "sports_signal" in request.form
 
     if not resume_files or not any(f.filename for f in resume_files):
         return jsonify({"error": "Resume files are required."}), 400
@@ -253,7 +261,8 @@ def run():
 
     threading.Thread(
         target=_run_ranker,
-        args=(job_id, csv_path, resumes_dir, jd_path, output_path, api_key),
+        args=(job_id, csv_path, resumes_dir, jd_path, output_path, api_key,
+              location_signal, sports_signal),
         daemon=True,
     ).start()
 
