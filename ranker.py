@@ -77,7 +77,7 @@ COLUMN_WIDTHS = {
     "Job Hopper":             12,
     "JD Fit Composite":       14,
     "Layer 1 (Foundation)":   20,
-    "Layer 2 (AI/ML)":        16,
+    "Layer 2 (Differentiator)":        16,
     "Keywords Detected":      34,
     "Summary":                50,
     "Resume Found":           12,
@@ -87,14 +87,14 @@ COLUMN_WIDTHS = {
 FIT_SCORE_COLS = {
     "JD Fit Composite",
     "Layer 1 (Foundation)",
-    "Layer 2 (AI/ML)",
+    "Layer 2 (Differentiator)",
 }
 
 PREFERRED_COLUMNS = [
     "Rank", "Candidate Name", "Email", "Applied At", "Stage",
     "Greenhouse Location", "Stability Tier", "Tenure Pass", "Degree Pass",
     "Local", "Job Hopper", "JD Fit Composite",
-    "Layer 1 (Foundation)", "Layer 2 (AI/ML)",
+    "Layer 1 (Foundation)", "Layer 2 (Differentiator)",
     "Keywords Detected", "Summary", "Resume Found", "Resume Link",
 ]
 
@@ -228,6 +228,7 @@ def main() -> None:
         sys.exit(1)
     os.environ["ANTHROPIC_API_KEY"] = api_key  # ensure subprocess/library picks it up
 
+    jd_text = jd_path.read_text(encoding="utf-8")
     print("Loading data...")
     df_gh = pd.read_csv(csv_path)
 
@@ -235,6 +236,9 @@ def main() -> None:
     if name_col is None:
         print(f"Error: No name column found. Columns: {list(df_gh.columns)}", file=sys.stderr)
         sys.exit(1)
+
+    names_loaded = [str(row[name_col]).strip() for _, row in df_gh.iterrows()]
+    print(f"[DEBUG ranker.py] loaded {len(names_loaded)} candidates from CSV: {names_loaded}", flush=True)
 
     resume_files = [
         f for f in resumes_dir.iterdir()
@@ -269,7 +273,7 @@ def main() -> None:
         future_to_slot = {
             executor.submit(
                 process_candidate,
-                idx, total, client, name, resume_file, gh_row,
+                idx, total, client, name, resume_file, gh_row, jd_text,
             ): (idx - 1)
             for idx, total, name, resume_file, gh_row in tasks
         }

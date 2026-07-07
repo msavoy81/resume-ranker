@@ -234,6 +234,7 @@ def run():
             if f.suffix.lower() in (".pdf", ".docx", ".doc", ".txt")
         )
         csv_path.write_text("Candidate Name\n" + "\n".join(stems), encoding="utf-8")
+        print(f"[DEBUG app.py] synthetic CSV written to {csv_path} — {len(stems)} candidates: {stems}", flush=True)
 
     # Save JD
     jd_path = job_dir / "job.txt"

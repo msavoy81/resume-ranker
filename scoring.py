@@ -117,15 +117,18 @@ def _normalize(s: str) -> str:
 def find_resume_file(candidate_name: str, resume_files: list, warn_fn=None) -> "Path | None":
     name  = _normalize(candidate_name)
     parts = name.split()
+    print(f"[DEBUG scoring.py] find_resume_file('{candidate_name}') — {len(resume_files)} files available", flush=True)
 
     # Exact stem match
     for f in resume_files:
         if name == _normalize(f.stem):
+            print(f"[DEBUG scoring.py] '{candidate_name}' → MATCHED (exact stem) '{f.name}'", flush=True)
             return f
 
     # All name parts present in stem
     for f in resume_files:
         if all(p in _normalize(f.stem) for p in parts):
+            print(f"[DEBUG scoring.py] '{candidate_name}' → MATCHED (all parts) '{f.name}'", flush=True)
             return f
 
     # Last-name fallback — only if unambiguous
@@ -133,6 +136,7 @@ def find_resume_file(candidate_name: str, resume_files: list, warn_fn=None) -> "
         last    = parts[-1]
         matches = [f for f in resume_files if last in _normalize(f.stem).split()]
         if len(matches) == 1:
+            print(f"[DEBUG scoring.py] '{candidate_name}' → MATCHED (last-name fallback) '{matches[0].name}'", flush=True)
             return matches[0]
         if len(matches) > 1:
             msg = (
@@ -142,6 +146,7 @@ def find_resume_file(candidate_name: str, resume_files: list, warn_fn=None) -> "
             (warn_fn or print)(f"⚠  {msg}")
             return None
 
+    print(f"[DEBUG scoring.py] '{candidate_name}' → NO MATCH among {[f.name for f in resume_files]}", flush=True)
     return None
 
 
@@ -150,22 +155,15 @@ def find_resume_file(candidate_name: str, resume_files: list, warn_fn=None) -> "
 # ---------------------------------------------------------------------------
 
 _SYSTEM_TEMPLATE = """\
-You are an expert technical recruiter's assistant evaluating resumes for a
-senior-level AI/ML infrastructure role (LLMOps Engineer or similar).
+You are an expert technical recruiter's assistant evaluating resumes against
+a specific job description.
 
-The ideal candidate has TWO layers of experience:
+━━━ JOB DESCRIPTION ━━━
+Use the following job description to determine what Layer 1 (core foundation)
+and Layer 2 (differentiating skills) mean for this role, and which keywords
+to check for in the resume.
 
-  LAYER 1 — Infrastructure Foundation (table stakes)
-    DevOps, MLOps, AWS/cloud infrastructure, CI/CD pipelines, Kubernetes,
-    system reliability, monitoring, observability. Evidence must appear in
-    actual job responsibilities and bullets, not just a skills list.
-
-  LAYER 2 — AI/ML Application (the differentiator)
-    Has applied that infrastructure foundation to real AI/ML systems:
-    agentic workflows, generative AI infrastructure, LLM deployment and
-    operations, RAG pipelines, model inference at scale, AI observability,
-    prompt engineering, foundation model integration (Bedrock, GPT, Llama,
-    Gemini, etc.). Evidence must appear in job bullets, not skills lists.
+{jd_text}
 
 Analyze the resume and return ONLY a JSON object. No explanation, no markdown.
 
@@ -217,27 +215,37 @@ Bronx, Staten Island, Long Island, New Jersey, or CT in the resume.
 Also extract the candidate's stated city/state (e.g. "Brooklyn, NY" or
 "Austin, TX"). Return an empty string if no location is found.
 
-━━━ SIGNAL 3: Layer 1 Score (Infrastructure Foundation) ━━━
-Score 0–10 based on depth and consistency of evidence in job bullets:
-  0  = no infrastructure experience evident
+━━━ SIGNAL 3: Layer 1 Score (Core Foundation) ━━━
+Based on the job description above, score 0–10 for how well the resume
+demonstrates the core foundational skills the role requires. Evidence
+must appear in job bullets, not just a skills list.
+  0  = no relevant foundation evident
   4  = some exposure, mostly surface-level or skills-list only
-  7  = solid hands-on infrastructure background across roles
-  10 = deep, consistent infrastructure engineering, clearly a core strength
+  7  = solid hands-on background across roles
+  10 = deep, consistent strength, clearly a core competency
 
-━━━ SIGNAL 4: Layer 2 Score (AI/ML Application) ━━━
-Score 0–10 based on whether the candidate has applied infrastructure
-skills to real AI/ML systems. Skills-list mentions score low;
-job bullet evidence scores high.
-  0  = no AI/ML application experience evident
+━━━ SIGNAL 4: Layer 2 Score (Differentiating Skills) ━━━
+Based on the job description above, score 0–10 for how well the resume
+demonstrates the differentiating skills that separate strong candidates
+from adequate ones. Skills-list mentions score low; job bullet evidence
+scores high.
+  0  = no differentiating evidence evident
   4  = some exposure, mostly buzzwords or skills-list only
-  7  = clear evidence of applying infrastructure to AI/ML systems
-  10 = deep, consistent AI/ML application work, clearly a core strength
+  7  = clear real-world application of differentiating skills
+  10 = deep, consistent differentiating work, clearly a standout strength
 
 ━━━ SIGNAL 5: Job Hopper Flag ━━━
 Flag true if career history shows a pattern of instability — multiple
 stints under 18 months with no clear context (layoffs, closures, or
 explicit contract roles are acceptable explanations).
 A strong recent role reduces but does not erase an extreme earlier pattern.
+
+━━━ SIGNAL 6: JD Keywords ━━━
+From the job description, extract up to 15 specific skills, tools,
+technologies, or methodologies listed as requirements or strong preferences.
+Report only those that appear with supporting evidence in the resume
+(actual job bullets or project descriptions, not a skills-list mention).
+Return an empty array if none qualify.
 
 ━━━ RANKING WEIGHTS ━━━
 Within each tier, candidates rank by composite score in this priority order:
@@ -262,11 +270,12 @@ Return this JSON structure exactly:
   "layer2_score": 0-10,
   "fit_composite": 0-10,
   "job_hopper": true | false,
+  "keywords_matched": ["skill or tool from JD found with evidence in resume"],
   "summary": "2-3 sentence plain English explanation of why this candidate ranked where they did"
 }}"""
 
 
-def _build_system_prompt() -> str:
+def _build_system_prompt(jd_text: str) -> str:
     """Inject runtime values into the prompt template."""
     today = datetime.now()
     try:
@@ -277,6 +286,7 @@ def _build_system_prompt() -> str:
         today=today.strftime("%Y-%m-%d"),
         three_years_ago=three_years_ago.strftime("%Y-%m-%d"),
         locality_threshold=LOCALITY_THRESHOLD,
+        jd_text=jd_text,
     )
 
 
@@ -333,6 +343,7 @@ def score_candidate(
     client: anthropic.Anthropic,
     candidate_name: str,
     resume_text: str,
+    jd_text: str,
 ) -> dict:
     """Score one candidate via Claude. Retries on transient API errors."""
     if not resume_text or resume_text.startswith("["):
@@ -340,7 +351,7 @@ def score_candidate(
     if len(resume_text) > MAX_RESUME_CHARS:
         resume_text = resume_text[:MAX_RESUME_CHARS] + "\n\n[truncated]"
 
-    system_prompt = _build_system_prompt()
+    system_prompt = _build_system_prompt(jd_text)
 
     for attempt in range(MAX_RETRIES):
         try:
@@ -412,6 +423,7 @@ def process_candidate(
     name: str,
     resume_file,
     gh_row: dict,
+    jd_text: str,
 ) -> dict:
     resume_text  = extract_resume_text(resume_file) if resume_file else ""
     resume_found = resume_file is not None
@@ -422,8 +434,8 @@ def process_candidate(
         fit_composite = None
         status        = "⚠  no resume matched"
     else:
-        result   = score_candidate(client, name, resume_text)
-        keywords = detect_keywords(resume_text)
+        result   = score_candidate(client, name, resume_text, jd_text)
+        keywords = result.get("keywords_matched", [])
 
         if ERROR_KEY in result:
             fit_composite = None
@@ -463,7 +475,7 @@ def process_candidate(
         "Job Hopper":           "⚠ Review" if result.get("job_hopper") else "",
         "JD Fit Composite":     fit_composite,
         "Layer 1 (Foundation)": l1 if ok else None,
-        "Layer 2 (AI/ML)":      l2 if ok else None,
+        "Layer 2 (Differentiator)":      l2 if ok else None,
         "Keywords Detected":    ", ".join(keywords),
         "Summary":              result.get("summary", ""),
         "Resume Found":         "Yes" if resume_found else "No",
