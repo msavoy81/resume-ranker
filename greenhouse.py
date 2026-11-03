@@ -45,7 +45,7 @@ import requests
 # Config
 # ---------------------------------------------------------------------------
 
-TEST_MODE = True   # ← flip to False to use the real Greenhouse API
+TEST_MODE = os.environ.get("GREENHOUSE_TEST_MODE", "true").lower() != "false"  # set GREENHOUSE_TEST_MODE=false in .env to enable live API calls
 
 _BASE_DIR         = Path(__file__).parent
 _DEFAULT_BASE_URL = "https://harvest.greenhouse.io/v1"

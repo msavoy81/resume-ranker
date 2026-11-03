@@ -15,6 +15,7 @@ Run test_scoring.py after any change to verify correctness.
 """
 
 import json
+import os
 import re
 import threading
 import time
@@ -30,7 +31,7 @@ from docx import Document
 # Config — change these here, no logic edits needed elsewhere
 # ---------------------------------------------------------------------------
 
-MODEL               = "claude-opus-4-8"   # swap model version here only
+MODEL               = os.environ.get("SCORING_MODEL", "claude-opus-4-8")  # swap model version here only
 MAX_RESUME_CHARS    = 14_000
 MAX_RETRIES         = 3
 RETRY_BASE_DELAY    = 2.0                 # seconds; doubles on each retry
